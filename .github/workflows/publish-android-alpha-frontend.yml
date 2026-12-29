@@ -12,10 +12,12 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    environment: registry
+    permissions:
+      contents: read
+      packages: write
     env:
       REVISION: cbdc753e50f7f2ee0468714a5461c3f3c22cd343
-      IMAGE: registry.gitlab.com/turniere/turniere-frontend/production/commits:cbdc753e50f7f2ee0468714a5461c3f3c22cd343
+      IMAGE: ghcr.io/malaber/turniere-frontend:sha-cbdc753e50f7f2ee0468714a5461c3f3c22cd343
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,6 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$REVISION"
           docker buildx build --platform linux/amd64 --load \
             --build-arg "base_commit=$REVISION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$REVISION" \
             --file docker/production/Dockerfile --tag "$IMAGE" .
       - name: Check the production image pages
@@ -58,18 +61,19 @@ jobs:
           check_page /app 'geschlossenen Google-Play-Test'
       - uses: docker/login-action@v4
         with:
-          registry: registry.gitlab.com
-          username: ${{ secrets.REGISTRY_USER }}
-          password: ${{ secrets.REGISTRY_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish only the exact commit tag
         run: |
           if result=$(docker manifest inspect "$IMAGE" 2>&1); then
             echo "Commit tag already exists. Verify the existing digest before proceeding."
             exit 1
           fi
-          if [[ "$result" != "no such manifest: $IMAGE" ]]; then
-            printf '%s\n' "$result" >&2
-            exit 1
-          fi
+          # GHCR can deny a read before the repository's first package push.
+          case "$result" in
+            "no such manifest: $IMAGE"|*"denied"|*"manifest unknown") ;;
+            *) printf '%s\n' "$result" >&2; exit 1 ;;
+          esac
           docker push "$IMAGE"
           docker buildx imagetools inspect "$IMAGE"
